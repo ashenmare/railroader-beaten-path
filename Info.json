@@ -1,0 +1,16 @@
+{
+  "identifier": "ashenmare/beaten-path",
+  "version": "1.0.15",
+  "name": "Beaten Path",
+  "author": "ashenmare",
+  "scope": "optional",
+  "assemblies": [
+    "BeatenPath.dll"
+  ],
+  "dependencies": {
+    "required": [
+      "rr/game >=0.6.3"
+    ]
+  },
+  "description": "Trains keep the right-of-way clear on the track they use, like real traffic keeps ballast bare, while sidings nobody uses go green. Every 125 tons of train undoes 1 hour of vegetation regrowth as it passes (Preferences > Mods). Follows the game's Weed Growth setting. Uses the game's own clearing, so it saves and syncs like MoW work. Host-side."
+}
