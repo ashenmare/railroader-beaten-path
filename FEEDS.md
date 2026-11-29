@@ -1,4 +1,4 @@
-# Beaten Path feed (BeatenPath.Api), Beaten Path 1.0.15
+# Beaten Path feed (BeatenPath.Api), Beaten Path 1.0.18
 
 Beaten Path publishes a read-only feed: `BeatenPath.Api` in `BeatenPath.dll`. Another mod can read it by reflection, with no reference and no load order, to show how much traffic each stretch of track has seen and how much regrowth it undid. This file gives the ashenmare feed convention first, then this feed's schema.
 

@@ -57,6 +57,8 @@ namespace BeatenPath
         private bool _started;
         private readonly TSeg[] _closedSegment;
         private readonly float[] _closedTons;
+        private readonly TCar[] _closedCar;          // for the debug log's close line only
+        private readonly float[] _closedVisitTons;   // the same: the visit's tons (one full pass)
         private int _closedCount;
 
         internal DeadEndVisits(int capacity)
@@ -66,11 +68,14 @@ namespace BeatenPath
             _slots = new Slot[capacity];
             _closedSegment = new TSeg[capacity * 2];
             _closedTons = new float[capacity * 2];
+            _closedCar = new TCar[capacity * 2];
+            _closedVisitTons = new float[capacity * 2];
         }
 
-        // 1.0.15, for the debug log only (they change nothing): visits opened, visits that ended with the car seen leaving,
-        // visits dropped without a top-up (gone quiet for TimeoutSamples, or open when Clear ran).
-        internal int Opened, Left, Dropped;
+        // For the debug log only (they change nothing): visits opened, visits that ended with the car seen leaving and
+        // nothing short of a pass (the samples had paid it all), and visits dropped without a top-up (gone quiet for
+        // TimeoutSamples, or open when Clear ran).
+        internal int Opened, Full, Dropped;
 
         internal int Cars => _count;
         internal int Capacity => _slots.Length;
@@ -80,8 +85,7 @@ namespace BeatenPath
         // many need a top-up, read with Closed(i) before the next Advance; otherwise 0.
         internal int Advance(double frame)
         {
-            for (int i = 0; i < _closedCount; i++) _closedSegment[i] = null;
-            _closedCount = 0;
+            ForgetClosed();
             if (_started && frame == _frame) return 0;
             _started = true;
             _frame = frame;
@@ -89,8 +93,8 @@ namespace BeatenPath
             for (int i = _count - 1; i >= 0; i--)
             {
                 ref Slot s = ref _slots[i];
-                EndIfOver(ref s.A, s.LastSeen);
-                EndIfOver(ref s.B, s.LastSeen);
+                EndIfOver(ref s.A, s.LastSeen, s.Car);
+                EndIfOver(ref s.B, s.LastSeen, s.Car);
                 if (s.A.Segment == null && s.B.Segment == null) RemoveAt(i);
             }
             return _closedCount;
@@ -101,6 +105,20 @@ namespace BeatenPath
         {
             segment = _closedSegment[i];
             tonsShort = _closedTons[i];
+        }
+
+        // The same visit's car and its tons (one full pass), for the debug log's close line: the samples paid
+        // visitTons - tonsShort.
+        internal void ClosedDetail(int i, out TCar car, out float visitTons)
+        {
+            car = _closedCar[i];
+            visitTons = _closedVisitTons[i];
+        }
+
+        private void ForgetClosed()
+        {
+            for (int i = 0; i < _closedCount; i++) { _closedSegment[i] = null; _closedCar[i] = null; }
+            _closedCount = 0;
         }
 
         // The car was passed to the game's traffic call this sample, on segment, whether or not the game paid for it.
@@ -146,9 +164,8 @@ namespace BeatenPath
                 if (_slots[i].B.Segment != null) Dropped++;
                 _slots[i] = default;
             }
-            for (int i = 0; i < _closedCount; i++) _closedSegment[i] = null;
+            ForgetClosed();
             _count = 0;
-            _closedCount = 0;
             _started = false;
         }
 
@@ -168,17 +185,21 @@ namespace BeatenPath
             v.LastOn = _sample;
         }
 
-        private void EndIfOver(ref Visit v, int lastSeen)
+        private void EndIfOver(ref Visit v, int lastSeen, TCar car)
         {
             if (v.Segment == null) return;
             bool left = lastSeen > v.LastOn;
             if (!left && _sample - v.LastOn <= TimeoutSamples) return;
-            if (left) Left++; else Dropped++;
+            if (!left) Dropped++;
             float shortBy = v.Tons - v.Done;
+            if (left && !(shortBy > 0f)) Full++;
+            // The buffer holds two visits per car, the most there can be, so it is never full; the test stays as a guard.
             if (left && shortBy > 0f && _closedCount < _closedTons.Length)
             {
                 _closedSegment[_closedCount] = v.Segment;
                 _closedTons[_closedCount] = shortBy;
+                _closedCar[_closedCount] = car;
+                _closedVisitTons[_closedCount] = v.Tons;
                 _closedCount++;
             }
             v = default;

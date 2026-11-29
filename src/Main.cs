@@ -51,6 +51,7 @@ namespace BeatenPath
         internal static IModLogger Log;
         internal static Settings Settings = new Settings();
         private static readonly HashSet<string> Logged = new HashSet<string>();
+        private static bool _hooked;   // the traffic patch went on at this load (for the debug log's settings lines)
         private Harmony _harmony;
 
         internal static void LogOnce(string key, string text) { if (Logged.Add(key)) Log?.Warning(text); }
@@ -62,6 +63,7 @@ namespace BeatenPath
             Settings = LoadSettings(settingsPath);
             Logged.Clear();
             Api.Reset();
+            _hooked = false;
             try { StartDebug(settingsPath); } catch (Exception) { }
             try
             {
@@ -71,17 +73,25 @@ namespace BeatenPath
                 // line. 1.0.9 named it here, so a game update that broke one of those types threw out of OnModLoad
                 // instead of logging the line below. Prepare() skips the patch (and has said why) when the game's
                 // clearing call isn't there.
-                if (!PatchTraffic(_harmony)) return;
-                Log.Info(Settings.tonsPerHour > 0f
-                    ? $"Beaten Path loaded: every {Settings.tonsPerHour:0.#} T of train undoes 1 h of right-of-way regrowth{ModeText(Settings)}"
-                    : "Beaten Path loaded but off (settings.json tonsPerHour isn't above 0)");
+                _hooked = PatchTraffic(_harmony);
+                if (_hooked)
+                    Log.Info(Settings.tonsPerHour > 0f
+                        ? $"Beaten Path loaded: every {Settings.tonsPerHour:0.#} T of train undoes 1 h of right-of-way regrowth{ModeText(Settings)}"
+                        : "Beaten Path loaded but off (settings.json tonsPerHour isn't above 0)");
             }
             catch (Exception e)
             {
+                _hooked = false;
                 Log.Warning("Beaten Path: couldn't hook the traffic loop, vegetation stays vanilla: " + PathClean.CleanText(e.Message));
                 try { SettingsUi.Stop(); } catch (Exception) { }   // nothing started yet; kept so no path can leave an entry behind
-                return;
             }
+            // The debug log's load line, after the patch so it says whether the traffic hook went on.
+            try
+            {
+                if (DebugLog.On) LogSettings("load");
+            }
+            catch (Exception) { }
+            if (!_hooked) return;
             // 1.0.9: the game's graph events, so the dead-end answers follow a rebuilt graph and open visits go with the
             // world. In its own try, after the patch: without them the answers hold for the world (a new world is still
             // noticed) and the log says so.
@@ -126,6 +136,7 @@ namespace BeatenPath
         // method does nothing), then the settings section and the dead-end events go, then the unpatch, in its own try.
         public void OnModUnload()
         {
+            _hooked = false;
             try { ModFeeds.Withdraw(Api.Feed); } catch (Exception) { }
             try { DebugLog.Forget(Id); } catch (Exception) { }
             try { TrafficOff(); } catch (Exception) { }
@@ -229,12 +240,12 @@ namespace BeatenPath
                 MirrorDebug(on);
                 if (DebugLog.On && on) LogSettings("debug-on");
             });
-            if (DebugLog.On) LogSettings("load");
         }
 
-        // The settings in force, for the debug log's first lines (callers test DebugLog.On).
+        // The settings in force and whether the traffic hook is on, for the debug log: "load" at load, "settings" after a
+        // save in Preferences > Mods, "debug-on" when the log is switched on (callers test DebugLog.On).
         internal static void LogSettings(string name) =>
-            DebugLog.Event(Id, name, "tonsPerHour", Settings.tonsPerHour, "clearByGrowth", Settings.clearByGrowth, "deadEndVisitIsPass", Settings.deadEndVisitIsPass);
+            DebugLog.Event(Id, name, "tonsPerHour", Settings.tonsPerHour, "clearByGrowth", Settings.clearByGrowth, "deadEndVisitIsPass", Settings.deadEndVisitIsPass, "hooked", _hooked);
 
         // Writes the switch into this mod's settings.json when the file's own value differs, keeping every other key. A file
         // that can't be read is left alone.
@@ -247,11 +258,21 @@ namespace BeatenPath
                 if (o.TryGetValue(Settings.DebugLogKey, StringComparison.OrdinalIgnoreCase, out JToken t) && t.Type == JTokenType.Boolean && (bool)t == on) return;
                 o[Settings.DebugLogKey] = on;
                 string tmp = _settingsPath + ".tmp";
-                File.WriteAllText(tmp, o.ToString(Formatting.Indented));
-                File.Delete(_settingsPath);
-                File.Move(tmp, _settingsPath);
+                try
+                {
+                    File.WriteAllText(tmp, o.ToString(Formatting.Indented));
+                    if (File.Exists(_settingsPath)) File.Replace(tmp, _settingsPath, null); else File.Move(tmp, _settingsPath);
+                }
+                finally { RemoveTemp(tmp); }
             }
             catch (Exception e) { LogOnce("debug-row", "Beaten Path: couldn't update the debug log row in settings.json: " + PathClean.CleanText(e.Message)); }
+        }
+
+        // A write that failed partway must not leave its temp file beside settings.json. After a good write the temp is
+        // gone already (it was moved into place), so this finds nothing.
+        private static void RemoveTemp(string tmp)
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch (Exception) { }
         }
 
         private static bool ReadBool(JObject o, string key, bool def, string otherwise)
@@ -293,8 +314,12 @@ namespace BeatenPath
                 o[Settings.ClearByGrowthKey] = d.clearByGrowth;   // JsonIgnore'd, so written by hand: players can find it
                 o[Settings.DeadEndVisitIsPassKey] = d.deadEndVisitIsPass;
                 o[Settings.DebugLogKey] = d.debugLog;
-                File.WriteAllText(tmp, o.ToString(Formatting.Indented));
-                File.Move(tmp, path);
+                try
+                {
+                    File.WriteAllText(tmp, o.ToString(Formatting.Indented));
+                    File.Move(tmp, path);
+                }
+                finally { RemoveTemp(tmp); }
                 Log?.Info("Beaten Path: wrote settings.json with the defaults (tonsPerHour 125, clearByGrowth false, deadEndVisitIsPass true)");
             }
             catch (Exception e) { Log?.Warning("Beaten Path: couldn't write a default settings.json (the defaults apply anyway): " + PathClean.CleanText(e.Message)); }
@@ -315,6 +340,15 @@ namespace BeatenPath
         internal static void Start(Harmony harmony, string settingsPath)
         {
             Stop();
+            _section = Make(settingsPath);
+            PreferencesModsTab.Add(harmony, b => (_section as SettingsSection)?.Build(b, true), m => Main.Log?.Warning("Beaten Path: " + m));
+        }
+
+        // The section with this mod's rows. Apart from Start so tools/drive can make and save it off the game, where the
+        // Mods tab can't be patched.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static object Make(string settingsPath)
+        {
             var fields = new[]
             {
                 SettingField.Float("tonsPerHour", "Tons per hour cleared", 125, 0, 5000, 25, 1, true,
@@ -325,12 +359,14 @@ namespace BeatenPath
                 // 1.0.9
                 SettingField.Bool(Settings.DeadEndVisitIsPassKey, "Dead-end visit is a pass", true, true,
                     "When on, a car that backs out of a dead end counts as one full pass."),
+                // The row is the shared switch, which any mod with this row can flip: Mirror shows the live switch every
+                // time the section draws and Save writes it only when the player changed it here, so saving another
+                // setting can never switch the shared log off from a stale row.
                 SettingField.Bool(Settings.DebugLogKey, "Debug log (for bug reports)", false, true,
-                    "Writes a file in Documents/Railroader/Logs to send with a bug report."),
+                    "Writes a file in Documents/Railroader/Logs to send with a bug report.").Mirror(() => DebugLog.On ? 1 : 0),
             };
-            _section = new SettingsSection("Beaten Path", settingsPath, fields, Main.Applied, m => Main.Log?.Warning("Beaten Path: " + m),
+            return new SettingsSection("Beaten Path", settingsPath, fields, Main.Applied, m => Main.Log?.Warning("Beaten Path: " + m),
                 "In multiplayer only the host's settings count.");
-            PreferencesModsTab.Add(harmony, b => (_section as SettingsSection)?.Build(b, true), m => Main.Log?.Warning("Beaten Path: " + m));
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

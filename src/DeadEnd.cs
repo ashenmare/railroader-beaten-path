@@ -93,15 +93,23 @@ namespace BeatenPath
                 _graphChanged = false;
                 IsDeadEnd.Clear();
             }
-            int left = Book.Left, dropped = Book.Dropped;
-            int ended = Book.Advance(Time.fixedTimeAsDouble);   // constant through one synchronous sample, even under fast-forward
+            Ends(controller, car, segment, settings, Time.fixedTimeAsDouble);   // constant through one synchronous sample, even under fast-forward
+        }
+
+        // The visits that are over as of this sample (frame is the same for every call in one sample): each one short of a
+        // pass is topped up, then the car is marked seen. Apart from Begin so tools/drive can run it off the game, where
+        // Unity's clock can't be read.
+        private static void Ends(TrackConditionController controller, Car car, TrackSegment segment, Settings settings, double frame)
+        {
+            int full = Book.Full, dropped = Book.Dropped;
+            int ended = Book.Advance(frame);
             for (int i = 0; i < ended; i++)
             {
                 Book.Closed(i, out TrackSegment closed, out float tonsShort);
-                if (DebugLog.On) LogClose(closed, tonsShort);
+                if (DebugLog.On) LogClose(i, closed, tonsShort);
                 Traffic.TopUp(controller, closed, tonsShort, settings);
             }
-            if (DebugLog.On) LogEnds(Book.Left - left - ended, Book.Dropped - dropped);
+            if (DebugLog.On) LogEnds(Book.Full - full, Book.Dropped - dropped);
             Book.Seen(car, segment);
         }
 
@@ -173,9 +181,17 @@ namespace BeatenPath
             try { DebugLog.Event(Main.Id, "visit-open", "seg", segment.id, "car", car.id, "tons", tons); } catch (Exception) { }
         }
 
-        private static void LogClose(TrackSegment segment, float tonsShort)
+        // A visit that ended short of one pass: the car, the pass it is owed (visitTons, the most tons the game passed for it
+        // there), what its samples paid, and the top-up that makes up the rest. The top-up's own credit line follows.
+        private static void LogClose(int i, TrackSegment segment, float tonsShort)
         {
-            try { DebugLog.Event(Main.Id, "visit-close", "seg", segment.id, "topUpTons", tonsShort); } catch (Exception) { }
+            try
+            {
+                Book.ClosedDetail(i, out Car car, out float visitTons);
+                DebugLog.Event(Main.Id, "visit-close", "seg", segment.id, "car", ReferenceEquals(car, null) ? null : car.id,
+                    "visitTons", visitTons, "paidTons", visitTons - tonsShort, "topUpTons", tonsShort);
+            }
+            catch (Exception) { }
         }
 
         // Visits that ended with the car seen leaving and nothing short (the samples had paid a full pass), and visits dropped
@@ -184,7 +200,7 @@ namespace BeatenPath
         {
             try
             {
-                if (full > 0) DebugLog.Event(Main.Id, "visit-close", "seg", "-", "topUpTons", 0f, "visits", full);
+                if (full > 0) DebugLog.Event(Main.Id, "visit-full", "visits", full, "topUpTons", 0f);
                 if (dropped > 0) DebugLog.Event(Main.Id, "visit-drop", "reason", "timeout", "visits", dropped);
             }
             catch (Exception) { }

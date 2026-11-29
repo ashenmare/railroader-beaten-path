@@ -7,7 +7,7 @@
     <RootNamespace>BeatenPath</RootNamespace>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
-    <Version>1.0.15</Version>
+    <Version>1.0.18</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>Beaten Path</Product>
     <Company>ashenmare</Company>

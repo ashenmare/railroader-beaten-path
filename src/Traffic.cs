@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Game;
@@ -50,12 +51,15 @@ namespace BeatenPath
         // 1.0.15: the game's GetDaysSinceCleared(TrackSegment), for the debug log only; null when this game version has no such
         // call (the log then shows -1 for days).
         private static Func<TrackConditionController, TrackSegment, float> _days;
+        // The controller's MOW profile and its clearingMaxDays (the growth days from clear to fully overgrown), for the debug
+        // log only; null when this game version has no such fields (the log then shows -1).
+        private static FieldInfo _profile, _maxDays;
         private static bool _disabled;
         private static bool _deadEndOff;    // the dead-end path failed this session; per-ton clearing goes on
         private static bool _deadEndUsed;   // the dead-end book may hold visits
         private static bool _feedOff;       // the feed's recording failed this session; clearing goes on
 
-        internal static void Reset() { _clear = null; _clearing = null; _weed = null; _days = null; _sumHour = int.MinValue; _saidWeedOff = false; _sumCredits = _sumTopUps = _sumSkips = _sumWeedOff = 0; _sumTons = _sumGameHours = _sumGrowthHours = 0.0; _disabled = false; _deadEndOff = false; _deadEndUsed = false; _feedOff = false; Stats.Clear(); }
+        internal static void Reset() { _clear = null; _clearing = null; _weed = null; _days = null; _profile = null; _maxDays = null; _sumHour = int.MinValue; _weedSaid = int.MinValue; _said?.Clear(); _sumCredits = _sumTopUps = _sumSkips = _sumWeedOff = 0; _sumTons = _sumGameHours = _sumGrowthHours = 0.0; _disabled = false; _deadEndOff = false; _deadEndUsed = false; _feedOff = false; Stats.Clear(); }
 
         // 1.0.10: the off state, set first on unload: the postfix returns at its first line. Reset (at the next load) clears it.
         internal static void Off() { _disabled = true; }
@@ -80,6 +84,13 @@ namespace BeatenPath
             _weed = OpenDelegate.Of<Func<TrackConditionController, WeedGrowthState>>(wg);
             _clearing = ClearingReader();
             _days = DaysReader();
+            try
+            {
+                FieldInfo profile = AccessTools.Field(typeof(TrackConditionController), "profile");
+                FieldInfo maxDays = profile == null ? null : AccessTools.Field(profile.FieldType, "clearingMaxDays");
+                if (maxDays != null && maxDays.FieldType == typeof(int)) { _profile = profile; _maxDays = maxDays; }
+            }
+            catch (Exception) { }
             return true;
         }
 
@@ -112,7 +123,7 @@ namespace BeatenPath
                     return (controller, segment) => read(segment);
                 }
                 // Say what is there, so the next game version's change is plain from the log.
-                var found = new System.Collections.Generic.List<string>();
+                var found = new List<string>();
                 foreach (MethodInfo c in typeof(TrackConditionController).GetMethods(BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
                     if (c.Name == name) found.Add(c.ToString());
                 Main.LogOnce("clearing", "Beaten Path: TrackConditionController." + name + "(TrackSegment) returning float isn't on this game version"
@@ -224,7 +235,9 @@ namespace BeatenPath
             // clearingMaxDays growth days: percent = hours x (maxDays / D) / (24 x maxDays) = hours / (24 x D). The
             // profile's clearingMaxDays cancels, so it is no longer read (0.6.2's field was renamed in 0.6.3).
             WeedGrowthState weed = _weed(controller);
-            if (!weed.Enabled) { if (DebugLog.On) LogWeedOff(); return; }
+            if (DebugLog.On) LogWeed(controller, weed.Enabled, weed.FullGrowthDays);
+            if (!weed.Enabled) return;
+            float flatHours = hours;   // what Flat undoes for these tons, before By growth scales it
             Func<TrackConditionController, TrackSegment, float> clearing = _clearing;
             float growthSeen = -1f;   // By growth's growth for this credit, for the debug log; -1 under Flat
             if (settings.clearByGrowth && clearing != null)
@@ -240,7 +253,7 @@ namespace BeatenPath
                     Main.LogOnce("clearing-call", "Beaten Path: the game's GetRightOfWayClearing failed, so Traffic clearing by growth works as Flat this session: " + PathClean.CleanText(e.ToString(), 4000));
                     growth = HalfGrown;
                 }
-                if (float.IsNaN(growth)) return;
+                if (float.IsNaN(growth)) { if (DebugLog.On) LogSkip(segment, tonsCounted, topUp, growth); return; }
                 if (growth < 0f) growth = 0f;
                 else if (growth > MaxGrowth) growth = MaxGrowth;
                 growthSeen = growth;
@@ -253,7 +266,7 @@ namespace BeatenPath
             float before = -1f;   // days since cleared before this credit (debug log only; -1 when the log is off or unreadable)
             before = DebugLog.On ? DaysSince(controller, segment) : -1f;
             _clear(controller, segment, hours / (24f * weed.FullGrowthDays));
-            if (DebugLog.On) LogCredit(controller, segment, tonsCounted, hours, topUp, before, growthSeen);
+            if (DebugLog.On) LogCredit(controller, segment, tonsCounted, flatHours, hours, topUp, before, growthSeen, weed.FullGrowthDays);
             if (!_feedOff)
             {
                 try { Record(segment, tonsCounted, hours); }
@@ -267,11 +280,27 @@ namespace BeatenPath
 
         // ---- The debug log (DebugLog.cs). Callers test DebugLog.On, so with the log off none of this runs and
         // nothing is allocated. Player.log gets none of it. A log that fails never reaches the traffic loop.
+        //
+        // The debug log lines:
+        //   weed-growth   the game's Weed Growth as the mod saw it, when it is first seen and each time it changes
+        //   credit        one clearing: what the mod saw (tons, growth, the game's days), what it asked (flatHours, gameHours)
+        //                 and what the game did (daysBefore, daysAfter, growthHoursUndone)
+        //   skip          a credit that cleared nothing, and why (growth 0 or not a number)
+        //   hour          the totals of the game hour just ended
+        // A dead-end visit's top-up is one event, so every one is written. A pass is a car on a segment in one 5 s sample:
+        // those are written once per segment per game minute (the first one), and the next line for that segment says how
+        // many were left out since (unwritten); the hour line counts them all.
 
+        private const int MaxSaid = 4096;             // segments held for the per-minute rule (the stock map has 1,901)
         private static int _sumHour = int.MinValue;   // the game hour the summary below is counting (absolute, hours since day 0)
-        private static bool _saidWeedOff;   // the weed-growth-off line is written once per load
+        private static int _weedSaid = int.MinValue;  // what the last weed-growth line said: FullGrowthDays, or -1 for off
         private static int _sumCredits, _sumTopUps, _sumSkips, _sumWeedOff;
         private static double _sumTons, _sumGameHours, _sumGrowthHours;
+        // Per segment id: the game minute of its last written pass line and the passes left out since. Made on the first line
+        // with the log on; ids only, so it holds no game object. Emptied when the game hour changes and on a new load.
+        private static Dictionary<string, Said> _said;
+
+        private struct Said { internal int Minute, Unwritten; }
 
         private static float DaysSince(TrackConditionController controller, TrackSegment segment)
         {
@@ -279,12 +308,40 @@ namespace BeatenPath
             catch (Exception) { return -1f; }
         }
 
-        // The game hour now, then Roll. Never throws: a clock that can't be read costs only the summary lines.
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void RollNow()
+        // The MOW profile's clearingMaxDays, -1 when it can't be read. Boxes, so only for a line that is written rarely.
+        private static int MaxDays(TrackConditionController controller)
         {
-            try { Roll((int)(TimeWeather.Now.TotalSeconds / 3600.0)); }
-            catch (Exception) { }
+            try
+            {
+                FieldInfo profile = _profile, maxDays = _maxDays;
+                object p = profile == null || maxDays == null ? null : profile.GetValue(controller);
+                return p == null ? -1 : (int)maxDays.GetValue(p);
+            }
+            catch (Exception) { return -1; }
+        }
+
+        // The game's clock in seconds; NaN when it can't be read. Apart and NoInlining: it names a game type, and
+        // tools/drive stands in for it off the game.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static double GameSeconds()
+        {
+            try { return TimeWeather.Now.TotalSeconds; }
+            catch (Exception) { return double.NaN; }
+        }
+
+        // Rolls the hour summary and gives the game minute now. int.MinValue when the clock can't be read: no summary then,
+        // and every credit is written. Never throws.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int MinuteNow()
+        {
+            try
+            {
+                double seconds = GameSeconds();
+                if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return int.MinValue;
+                Roll((int)Math.Floor(seconds / 3600.0));
+                return (int)Math.Floor(seconds / 60.0);
+            }
+            catch (Exception) { return int.MinValue; }
         }
 
         // One summary line when the game hour changes (for the hour just ended), then a fresh count. Only runs while the log is
@@ -299,17 +356,42 @@ namespace BeatenPath
             _sumHour = hour;
             _sumCredits = _sumTopUps = _sumSkips = _sumWeedOff = 0;
             _sumTons = _sumGameHours = _sumGrowthHours = 0.0;
+            _said?.Clear();
         }
 
-        // One credit: segment id, tons counted, a normal pass or a dead-end visit's top-up, the game hours asked for, the growth hours
-        // the game actually undid (days since cleared before minus after, which is less than asked when it hit "now"), and days since
-        // cleared now. growth is By growth's growth for the segment, -1 under Flat.
+        // The per-minute rule for pass lines: true when this segment has no pass line in this game minute yet (unwritten is then
+        // how many of its passes were left out since its last line), false when it has one (this pass is counted as left out).
+        private static bool Due(string segmentId, int minute, out int unwritten)
+        {
+            unwritten = 0;
+            if (minute == int.MinValue || segmentId == null) return true;
+            Dictionary<string, Said> said = _said ?? (_said = new Dictionary<string, Said>(256, StringComparer.Ordinal));
+            if (said.TryGetValue(segmentId, out Said s) && s.Minute == minute)
+            {
+                s.Unwritten++;
+                said[segmentId] = s;
+                return false;
+            }
+            unwritten = s.Unwritten;
+            if (said.Count >= MaxSaid) said.Clear();
+            s.Minute = minute;
+            s.Unwritten = 0;
+            said[segmentId] = s;
+            return true;
+        }
+
+        // One credit, at the moment the game has cleared: the segment, a normal pass or a dead-end visit's top-up, the tons
+        // counted, the hours Flat gives for them (tons / tonsPerHour) and the game hours asked for (the same under Flat, scaled
+        // by growth / (1 - growth) under By growth; growth is -1 under Flat), the game's Weed Growth days, the days since
+        // cleared before and after (the game's own numbers) and the growth hours between them, which is what the game really
+        // undid: less than asked when it reached "now" (daysAfter 0). gameMinute is the game clock in whole minutes (-1 when
+        // it can't be read), unwritten the passes on this segment left out since its last line.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void LogCredit(TrackConditionController controller, TrackSegment segment, float tons, float gameHours, bool topUp, float before, float growth)
+        private static void LogCredit(TrackConditionController controller, TrackSegment segment, float tons, float flatHours, float gameHours, bool topUp, float before, float growth, int fullGrowthDays)
         {
             try
             {
-                RollNow();
+                int minute = MinuteNow();
                 float after = DaysSince(controller, segment);
                 float undone = before >= 0f && after >= 0f ? (before - after) * 24f : -1f;
                 _sumCredits++;
@@ -317,36 +399,42 @@ namespace BeatenPath
                 _sumTons += tons;
                 _sumGameHours += gameHours;
                 if (undone > 0f) _sumGrowthHours += undone;
-                DebugLog.Event(Main.Id, "credit", "seg", segment.id, "tons", tons, "kind", topUp ? "visit-topup" : "pass", "gameHours", gameHours,
-                    "growthHoursUndone", undone, "daysSinceCleared", after, "growth", growth);
+                string id = segment.id;
+                int unwritten = 0;
+                if (!topUp && !Due(id, minute, out unwritten)) return;
+                DebugLog.Event(Main.Id, "credit", "seg", id, "kind", topUp ? "visit-topup" : "pass", "tons", tons, "flatHours", flatHours, "gameHours", gameHours,
+                    "growth", growth, "fullGrowthDays", fullGrowthDays, "daysBefore", before, "daysAfter", after, "growthHoursUndone", undone,
+                    "gameMinute", minute == int.MinValue ? -1 : minute, "unwritten", unwritten);
             }
             catch (Exception) { }
         }
 
-        // A credit that undid nothing: By growth at growth 0 (a clear segment).
+        // A credit that undid nothing: By growth at growth 0 (a clear segment), or a growth the game gave that is not a number.
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void LogSkip(TrackSegment segment, float tons, bool topUp, float growth)
         {
             try
             {
-                RollNow();
+                MinuteNow();
                 _sumSkips++;
-                DebugLog.Event(Main.Id, "skip", "seg", segment.id, "tons", tons, "kind", topUp ? "visit-topup" : "pass", "growth", growth);
+                DebugLog.Event(Main.Id, "skip", "seg", segment.id, "kind", topUp ? "visit-topup" : "pass", "tons", tons, "growth", growth);
             }
             catch (Exception) { }
         }
 
-        // Weed Growth is off in the game: nothing grows, so nothing is credited. One line the first time, then counted in the hour's summary.
+        // The game's Weed Growth as this credit saw it: one line the first time and whenever it changes (on or off, or the
+        // days), with the profile's clearingMaxDays. While it is off nothing grows, so nothing is credited: each such call is
+        // counted in the hour's summary.
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void LogWeedOff()
+        private static void LogWeed(TrackConditionController controller, bool enabled, int fullGrowthDays)
         {
             try
             {
-                RollNow();
-                _sumWeedOff++;
-                if (_saidWeedOff) return;
-                _saidWeedOff = true;
-                DebugLog.Event(Main.Id, "weed-growth-off", "note", "the game's Weed Growth is off, so traffic credits nothing");
+                if (!enabled) { MinuteNow(); _sumWeedOff++; }
+                int now = enabled ? fullGrowthDays : -1;
+                if (now == _weedSaid) return;
+                _weedSaid = now;
+                DebugLog.Event(Main.Id, "weed-growth", "enabled", enabled, "fullGrowthDays", fullGrowthDays, "clearingMaxDays", MaxDays(controller));
             }
             catch (Exception) { }
         }
