@@ -9,8 +9,8 @@ using Railroader.Modding;
 
 namespace BeatenPath
 {
-    // settings.json beside the dll; written with these defaults on first load if missing (1.0.2); unreadable = these defaults.
-    // 1.0.4: also edited in game, Preferences > Mods (SettingsSection.cs, held by SettingsUi below); a save there takes
+    // settings.json beside the dll; written with these defaults on first load if missing; unreadable = these defaults.
+    // Also edited in game, Preferences > Mods (SettingsSection.cs, held by SettingsUi below); a save there takes
     // effect at once.
     internal sealed class Settings
     {
@@ -32,7 +32,7 @@ namespace BeatenPath
         // Json.NET like clearByGrowth, so a bad value is the default and tonsPerHour still reads. Read on every sample.
         [JsonIgnore] public bool deadEndVisitIsPass = true;
 
-        // 1.0.15: the shared debug log's switch (DebugLog.cs): this mod's copy of it, set by Main.StartDebug and the section's
+        // The shared debug log's switch (DebugLog.cs): this mod's copy of it, set by Main.StartDebug and the section's
         // save. Read apart from Json.NET like the two above.
         [JsonIgnore] public bool debugLog;
 
@@ -52,11 +52,17 @@ namespace BeatenPath
         internal static Settings Settings = new Settings();
         private static readonly HashSet<string> Logged = new HashSet<string>();
         private static bool _hooked;   // the traffic patch went on at this load (for the debug log's settings lines)
-        private Harmony _harmony;
 
         internal static void LogOnce(string key, string text) { if (Logged.Add(key)) Log?.Warning(text); }
 
         public void OnModLoad(IModContext context)
+        {
+            PatchOnce.Live = false;
+            try { Load(context); }
+            finally { PatchOnce.Live = true; }   // the hook that went on (this load or an earlier one) works again
+        }
+
+        private void Load(IModContext context)
         {
             Log = context.Log;
             string settingsPath = Path.Combine(context.ModDirectory, "settings.json");
@@ -64,16 +70,17 @@ namespace BeatenPath
             Logged.Clear();
             Api.Reset();
             _hooked = false;
+            Harmony harmony = null;
             try { StartDebug(settingsPath); } catch (Exception) { }
             try
             {
-                _harmony = new Harmony(HarmonyId);
-                // 1.0.10: Traffic is named only from PatchTraffic (NoInlining), inside this try: its static fields name
+                harmony = new Harmony(HarmonyId);   // nothing is ever unpatched
+                // Traffic is named only from PatchTraffic (NoInlining), inside this try: its static fields name
                 // game types, and on Mono a method that names such a class fails where it's called, before its own first
-                // line. 1.0.9 named it here, so a game update that broke one of those types threw out of OnModLoad
+                // line. Naming it here would let a game update that broke one of those types throw out of OnModLoad
                 // instead of logging the line below. Prepare() skips the patch (and has said why) when the game's
                 // clearing call isn't there.
-                _hooked = PatchTraffic(_harmony);
+                _hooked = PatchTraffic(harmony);
                 if (_hooked)
                     Log.Info(Settings.tonsPerHour > 0f
                         ? $"Beaten Path loaded: every {Settings.tonsPerHour:0.#} T of train undoes 1 h of right-of-way regrowth{ModeText(Settings)}"
@@ -92,7 +99,7 @@ namespace BeatenPath
             }
             catch (Exception) { }
             if (!_hooked) return;
-            // 1.0.9: the game's graph events, so the dead-end answers follow a rebuilt graph and open visits go with the
+            // The game's graph events, so the dead-end answers follow a rebuilt graph and open visits go with the
             // world. In its own try, after the patch: without them the answers hold for the world (a new world is still
             // noticed) and the log says so.
             try { StartDeadEnds(); }
@@ -102,13 +109,13 @@ namespace BeatenPath
             }
             // The Preferences > Mods section, after the traffic patch and in its own try. If a game update breaks a
             // type it uses, only the section is lost.
-            try { SettingsUi.Start(_harmony, settingsPath); }
+            try { SettingsUi.Start(harmony, settingsPath); }
             catch (Exception e)
             {
                 Log.Warning("Beaten Path: the settings aren't in Preferences > Mods on this game version (the mod works without them): " + PathClean.CleanText(e.Message));
                 try { SettingsUi.Stop(); } catch (Exception) { }
             }
-            // 1.0.13: the feed goes on the shared list (ModFeeds.cs) so other mods can find it. ModFeeds and Api name no game
+            // The feed goes on the shared list (ModFeeds.cs) so other mods can find it. ModFeeds and Api name no game
             // type at class level; a refusal (another mod holds the id) is one log line.
             try { if (!PublishFeed()) Log.Warning("Beaten Path: another mod already publishes the feed id \"" + Api.Feed + "\", so this one isn't listed"); }
             catch (Exception) { }
@@ -132,49 +139,50 @@ namespace BeatenPath
             return ModFeeds.Publish(Api.Feed, Api.Read, "Beaten Path", "Beaten Path", version, Api.Version, fields);
         }
 
-        // 1.0.10: the traffic postfix is turned off first (so if the unpatch below fails, the postfix still on the game's
-        // method does nothing), then the settings section and the dead-end events go, then the unpatch, in its own try.
+        // Off first, then the settings section, the dead-end events and the feed go. Nothing is unpatched: the traffic
+        // postfix stays on the game's method and returns at its first line while Live is false, until the game restarts.
         public void OnModUnload()
         {
+            PatchOnce.Live = false;
             _hooked = false;
             try { ModFeeds.Withdraw(Api.Feed); } catch (Exception) { }
             try { DebugLog.Forget(Id); } catch (Exception) { }
-            try { TrafficOff(); } catch (Exception) { }
             try { SettingsUi.Stop(); } catch (Exception) { }
             try { StopDeadEnds(); } catch (Exception) { }
-            Harmony harmony = _harmony;
-            _harmony = null;
-            try { harmony?.UnpatchAll(HarmonyId); }
-            catch (Exception e)
-            {
-                Log?.Warning("Beaten Path: couldn't unpatch on unload, so its traffic patch stays on the game's method but does nothing: " + PathClean.CleanText(e.Message));
-            }
+            Log?.Info("Beaten Path unloaded; its hook stays until the game restarts");
         }
 
-        // 1.0.10: the only places Main names Traffic, NoInlining like the two below (Traffic's static fields name game
+        // The only places Main names Traffic, NoInlining like the two below (Traffic's static fields name game
         // types). PatchTraffic resets it for this load (a mod-set change keeps the assembly, and its statics, loaded).
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool PatchTraffic(Harmony harmony)
         {
             Traffic.Reset();
-            // 1.0.12: our own id first (the house rule, 2.3): a failed unpatch on the last unload left its postfix on the
-            // game's method, and patching again would add a second one (traffic cleared twice). If it can't be removed
-            // now either, patch nothing and stay off: the postfix still there does nothing.
-            try { harmony.UnpatchAll(HarmonyId); }
-            catch (Exception e)
+            // The traffic postfix goes on once per game process. A later load (a mod-set change keeps the assembly, and its
+            // statics, loaded) finds it in and goes on; Traffic.Reset keeps the game members Prepare resolved, which Prepare doesn't
+            // run again for.
+            bool patching = false;
+            try
             {
-                Traffic.Off();
-                Log?.Warning("Beaten Path: couldn't remove its earlier traffic patch, so vegetation stays vanilla this session: " + PathClean.CleanText(e.Message));
-                return false;
+                if (PatchOnce.Begin("traffic", out string why, HarmonyId))
+                {
+                    patching = true;
+                    harmony.CreateClassProcessor(typeof(Traffic)).Patch();
+                    patching = false;
+                    if (Traffic.Hooked) PatchOnce.Done("traffic", HarmonyId);   // Prepare said no (the game's call isn't there): nothing went on, and a later load asks again
+                }
+                else if (why != null) throw new InvalidOperationException(why);
             }
-            harmony.CreateClassProcessor(typeof(Traffic)).Patch();
+            catch (Exception)
+            {
+                if (patching) PatchOnce.Failed("traffic", HarmonyId);   // it may be half on: it stays, inert (Hooked is false), until a restart
+                Traffic.Off();
+                throw;
+            }
             return Traffic.Hooked;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void TrafficOff() => Traffic.Off();
-
-        // 1.0.9: the only places Main names DeadEnd, NoInlining for the same reason as SettingsUi below: DeadEnd's static
+        // The only places Main names DeadEnd, NoInlining for the same reason as SettingsUi below: DeadEnd's static
         // fields name game types, so if one won't load these fail where they're called, inside a try, and the traffic
         // patch, the settings section and the unpatch on unload don't go with them.
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -212,17 +220,17 @@ namespace BeatenPath
             (s.clearByGrowth ? " at half grown, scaled by how grown in the track is (Traffic clearing: By growth)" : "")
             + (s.deadEndVisitIsPass ? "" : "; dead ends count by distance covered (Dead-end visit is a pass: off)");
 
-        // 1.0.8: clearByGrowth, read apart from Json.NET's read of the rest. It takes what the settings section takes for
+        // clearByGrowth, read apart from Json.NET's read of the rest. It takes what the settings section takes for
         // an on/off field (true or false, a whole number, or a text that reads as true or false); anything else, or no key,
         // is Flat, and tonsPerHour is unaffected.
         internal static bool ReadClearByGrowth(JObject o) =>
             ReadBool(o, Settings.ClearByGrowthKey, false, "Traffic clearing is Flat (tonsPerHour still applies)");
 
-        // 1.0.9: the same read, default on; a file from 1.0.8 or before has no key, so it's on after the update.
+        // The same read, default on; a file with no key reads as on.
         internal static bool ReadDeadEndVisitIsPass(JObject o) =>
             ReadBool(o, Settings.DeadEndVisitIsPassKey, true, "a dead-end visit counts as a pass, the default (tonsPerHour still applies)");
 
-        // 1.0.15: the debug log row, read the same way, default off.
+        // The debug log row, read the same way, default off.
         internal static bool ReadDebugLog(JObject o) =>
             ReadBool(o, Settings.DebugLogKey, false, "the debug log stays off");
 
@@ -304,7 +312,7 @@ namespace BeatenPath
                 }
             }
             catch (Exception e) { Log?.Warning("Beaten Path: couldn't read settings.json, using defaults: " + PathClean.CleanText(e.Message)); return new Settings(); }
-            // 1.0.2: no file yet, so write one with the defaults, so players can find and edit it. Never in the zip, so an
+            // No file yet, so write one with the defaults, so players can find and edit it. Never in the zip, so an
             // update can't overwrite someone's own value; an existing file (even an unreadable one) is never touched.
             Settings d = new Settings();
             try
@@ -327,7 +335,7 @@ namespace BeatenPath
         }
     }
 
-    // 1.0.4: everything typed by SettingsSection.cs (and so by the game's UI) lives here, off Main, in a field typed
+    // Everything typed by SettingsSection.cs (and so by the game's UI) lives here, off Main, in a field typed
     // object, and is only touched from these NoInlining methods, which Main calls inside a try. On Mono a static field of
     // a type that no longer loads fails its whole class, and a method that names one fails where it's called, so a game
     // update that breaks the section can't take the traffic patch with it. tonsPerHour is read on every traffic sample,
@@ -353,10 +361,9 @@ namespace BeatenPath
             {
                 SettingField.Float("tonsPerHour", "Tons per hour cleared", 125, 0, 5000, 25, 1, true,
                     "Tons of train that undo one hour of regrowth. 0 turns the mod off."),
-                // 1.0.8: the section has on/off, whole and decimal fields, so the two modes are one toggle: off is Flat.
+                // The section has on/off, whole and decimal fields, so the two modes are one toggle: off is Flat.
                 SettingField.Bool(Settings.ClearByGrowthKey, "Traffic clearing by growth", false, true,
                     "When on, the more grown in the track, the more a pass clears."),
-                // 1.0.9
                 SettingField.Bool(Settings.DeadEndVisitIsPassKey, "Dead-end visit is a pass", true, true,
                     "When on, a car that backs out of a dead end counts as one full pass."),
                 // The row is the shared switch, which any mod with this row can flip: Mirror shows the live switch every

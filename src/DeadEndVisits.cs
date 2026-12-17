@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace BeatenPath
 {
-    // 1.0.9: the bookkeeping behind "a dead-end visit is a pass", kept free of game and Unity types so tests/ can compile
+    // The bookkeeping behind "a dead-end visit is a pass", kept free of game and Unity types so tests/ can compile
     // this file alone. Traffic.cs and DeadEnd.cs feed it from the game's traffic loop.
     //
     // A car that runs into a dead-end segment usually stops partway and backs out, so the share of the segment it

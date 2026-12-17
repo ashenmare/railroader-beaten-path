@@ -2,7 +2,7 @@
 
 **Nexus Mods** https://www.nexusmods.com/railroader/mods/1923
 
-This is the source of Beaten Path 1.0.18. The ready-made zip is on the Nexus page.
+This is the source of Beaten Path 1.0.19. The ready-made zip is on the Nexus page.
 
 Trains keep the right-of-way clear on the track they use, the way real traffic keeps ballast bare (wind, vibration,
 oil and brake dust, cinders in steam days), while sidings nobody uses go green. Your main line stays clean and your
@@ -54,6 +54,10 @@ clock runs. At the default 30 it is one day per game day.
 The game redraws a stretch's vegetation when something changes it or when a save loads, so track no train has used can
 look unchanged until you reload.
 
+## Unticking
+Unticking the mod in Manage Mods stops its clearing, but the game keeps its hook until the next start of the game, so restart
+to take it out fully.
+
 ## Multiplayer
 Only the host needs it. The game works out track traffic on the host and sends the result to everyone. Others don't
 need it to join.
@@ -94,6 +98,8 @@ This mod's own log lines and messages never show your home folder or account nam
 they keep the file name, or the path under the game's Railroader folder, so a bug report still says which file.
 
 ## Changes
+1.0.19
+- Changed: unticking the mod takes full effect at the next start of the game.
 1.0.18
 - Fixed: the Debug log row always shows the real switch, and saving another setting can no longer turn the log off.
 - Changed: the debug log shows each feature at work within a few minutes. Credit lines give the game's days since

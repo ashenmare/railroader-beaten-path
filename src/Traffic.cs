@@ -14,8 +14,8 @@ namespace BeatenPath
     // Every train slows the right-of-way vegetation on the track it uses, the way traffic keeps real ballast bare
     // (wind, vibration, oil and brake dust; cinders in steam days), while a siding nobody uses goes green.
     //
-    // 0.6's vegetation (0.6.1 to 0.6.3) is one value per segment from "days since last maintained"
-    // (TrackConditionController.GetRightOfWayClearing: the MOW profile's curve: clear for 3 growth days, gone at 30 in 0.6.3; 2 and 20 in 0.6.2). The
+    // 0.6's vegetation is one value per segment from "days since last maintained"
+    // (TrackConditionController.GetRightOfWayClearing: the MOW profile's curve: clear for 3 growth days, gone at 30 in 0.6.3). The
     // host samples every moving car every 5 s (Loop -> ApplyWearFromMovingCars(5) -> ApplyTraffic(speed, derailed,
     // tons, segment, car, dt)), which is where the game wears the track. After it, this undoes a little regrowth
     // through the game's own ClearVegetationIncremental, the call the MoW crews' clearing uses, so it's saved and sent
@@ -45,10 +45,10 @@ namespace BeatenPath
         private static Action<TrackConditionController, TrackSegment, float> _clear;
         // The game's GetRightOfWayClearing; null when this game version has no such call, and By growth then works as Flat.
         private static Func<TrackConditionController, TrackSegment, float> _clearing;
-        // 1.0.14: the game's Weed Growth state (0.6.3: Settings > Features, on/off and days to full growth), read from the
+        // The game's Weed Growth state (Settings > Features in 0.6.3, on/off and days to full growth), read from the
         // controller's own cached copy: Enabled and FullGrowthDays are public members of the public struct.
         private static Func<TrackConditionController, WeedGrowthState> _weed;
-        // 1.0.15: the game's GetDaysSinceCleared(TrackSegment), for the debug log only; null when this game version has no such
+        // The game's GetDaysSinceCleared(TrackSegment), for the debug log only; null when this game version has no such
         // call (the log then shows -1 for days).
         private static Func<TrackConditionController, TrackSegment, float> _days;
         // The controller's MOW profile and its clearingMaxDays (the growth days from clear to fully overgrown), for the debug
@@ -59,16 +59,21 @@ namespace BeatenPath
         private static bool _deadEndUsed;   // the dead-end book may hold visits
         private static bool _feedOff;       // the feed's recording failed this session; clearing goes on
 
-        internal static void Reset() { _clear = null; _clearing = null; _weed = null; _days = null; _profile = null; _maxDays = null; _sumHour = int.MinValue; _weedSaid = int.MinValue; _said?.Clear(); _sumCredits = _sumTopUps = _sumSkips = _sumWeedOff = 0; _sumTons = _sumGameHours = _sumGrowthHours = 0.0; _disabled = false; _deadEndOff = false; _deadEndUsed = false; _feedOff = false; Stats.Clear(); }
+        // The game members Prepare resolved (_clear, _clearing, _weed, _days, _profile, _maxDays) are kept: the patch goes on once per process, so
+        // Prepare doesn't run again on a reload, and the game's code can't change inside one process.
+        internal static void Reset() { _sumHour = int.MinValue; _weedSaid = int.MinValue; _said?.Clear(); _sumCredits = _sumTopUps = _sumSkips = _sumWeedOff = 0; _sumTons = _sumGameHours = _sumGrowthHours = 0.0; _disabled = false; _deadEndOff = false; _deadEndUsed = false; _feedOff = false; Stats.Clear(); }
 
-        // 1.0.10: the off state, set first on unload: the postfix returns at its first line. Reset (at the next load) clears it.
+        // A failed patch leaves the postfix off for this session (Reset, at the next load, clears it).
         internal static void Off() { _disabled = true; }
 
-        internal static bool Hooked => _clear != null;
+        // True once Prepare has resolved every game member the postfix needs (set at its end, so a Prepare that stopped part way reads false).
+        private static bool _prepared;
+        internal static bool Hooked => _prepared;
 
         // Resolved before patching, so a renamed method fails loudly at load instead of on the first train.
         private static bool Prepare()
         {
+            _prepared = false;
             // __4 needs a fifth parameter: without one Harmony fails the whole patch, so say so and patch nothing.
             MethodInfo apply = AccessTools.Method(typeof(TrackConditionController), "ApplyTraffic");
             if (apply == null || apply.GetParameters().Length <= CarArg)
@@ -76,7 +81,7 @@ namespace BeatenPath
             MethodInfo m = AccessTools.Method(typeof(TrackConditionController), "ClearVegetationIncremental");
             if (m == null) { Main.Log?.Warning("Beaten Path: ClearVegetationIncremental not found; vegetation stays vanilla"); return false; }
             _clear = OpenDelegate.Of<Action<TrackConditionController, TrackSegment, float>>(m);
-            // 1.0.14: the controller's WeedGrowth (internal instance property, 0.6.3). Without it the mod can't follow the
+            // The controller's WeedGrowth (internal instance property, 0.6.3). Without it the mod can't follow the
             // game's growth clock, so it patches nothing (vegetation stays vanilla) rather than clear on a wrong clock.
             MethodInfo wg = AccessTools.PropertyGetter(typeof(TrackConditionController), "WeedGrowth");
             if (wg == null || wg.ReturnType != typeof(WeedGrowthState))
@@ -91,10 +96,11 @@ namespace BeatenPath
                 if (maxDays != null && maxDays.FieldType == typeof(int)) { _profile = profile; _maxDays = maxDays; }
             }
             catch (Exception) { }
+            _prepared = true;
             return true;
         }
 
-        // 1.0.15: binds GetDaysSinceCleared(TrackSegment) -> float (instance) for the debug log. Its absence costs only the days in
+        // Binds GetDaysSinceCleared(TrackSegment) -> float (instance) for the debug log. Its absence costs only the days in
         // that log. Never throws.
         private static Func<TrackConditionController, TrackSegment, float> DaysReader()
         {
@@ -108,7 +114,7 @@ namespace BeatenPath
             return null;
         }
 
-        // 1.0.8: binds the game's GetRightOfWayClearing(TrackSegment) -> float (instance or static) by reflection, so its
+        // Binds the game's GetRightOfWayClearing(TrackSegment) -> float (instance or static) by reflection, so its
         // absence costs only By growth (which then works as Flat, said once in the log), never the patch. Never throws.
         private static Func<TrackConditionController, TrackSegment, float> ClearingReader()
         {
@@ -146,7 +152,7 @@ namespace BeatenPath
 
         private static void Postfix(TrackConditionController __instance, float velocityMphAbs, bool isDerailed, float tons, TrackSegment segment, float dt, object __4)
         {
-            if (_disabled) return;
+            if (!PatchOnce.Live || _disabled) return;   // an unticked mod's hook does nothing
             // The game's Loop is a coroutine with no catch, so anything thrown out of here would end it for the session:
             // its own track wear, the MoW crews' work and the sync to clients, not just this mod. So the work is all in
             // Credit, NoInlining: a game member it uses that's renamed or gone fails when Credit is compiled, which
@@ -164,8 +170,8 @@ namespace BeatenPath
         {
             if (!StateManager.IsHost) return;
             Settings settings = Main.Settings;   // one read: a save in Preferences swaps the whole object
-            // 1.0.9: before the guards below, so a car stepping onto track this skips still ends its dead-end visit.
-            // 1.0.10: no car (not a Car at the argument's place, or null) skips the visits for this sample and keeps the
+            // Before the guards below, so a car stepping onto track this skips still ends its dead-end visit.
+            // No car (not a Car at the argument's place, or null) skips the visits for this sample and keeps the
             // book; only the setting turned off (or the dead-end path stopping) clears it. Never happens on 0.6.2 or 0.6.3.
             Car car = carArg as Car;
             bool want = settings.deadEndVisitIsPass && !_deadEndOff;
@@ -195,7 +201,7 @@ namespace BeatenPath
             Undo(controller, segment, tons / tonsPerHour * covered, tons * covered, settings, false);
         }
 
-        // 1.0.9: a dead-end visit just ended tonsShort tons short of one full pass; undo that many tons' worth at today's
+        // A dead-end visit just ended tonsShort tons short of one full pass; undo that many tons' worth at today's
         // rate, scaled by growth as a sample would be. Called from DeadEnd.Begin.
         internal static void TopUp(TrackConditionController controller, TrackSegment segment, float tonsShort, Settings settings)
         {
@@ -229,11 +235,11 @@ namespace BeatenPath
         // Credit, moved here unchanged so a sample and a dead-end top-up clear the same way.
         private static void Undo(TrackConditionController controller, TrackSegment segment, float hours, float tonsCounted, Settings settings, bool topUp)
         {
-            // 1.0.14: follows the game's Weed Growth (0.6.3). Off: the game grows no weeds, so there is nothing to undo and
+            // Follows the game's Weed Growth setting. Off: the game grows no weeds, so there is nothing to undo and
             // nothing is counted. On: the game's growth clock runs clearingMaxDays / FullGrowthDays growth days per game
             // day, so `hours` of game time is that many growth hours, and ClearVegetationIncremental's percent is of
             // clearingMaxDays growth days: percent = hours x (maxDays / D) / (24 x maxDays) = hours / (24 x D). The
-            // profile's clearingMaxDays cancels, so it is no longer read (0.6.2's field was renamed in 0.6.3).
+            // profile's clearingMaxDays cancels, so it is not read.
             WeedGrowthState weed = _weed(controller);
             if (DebugLog.On) LogWeed(controller, weed.Enabled, weed.FullGrowthDays);
             if (!weed.Enabled) return;
@@ -439,7 +445,7 @@ namespace BeatenPath
             catch (Exception) { }
         }
 
-        // 1.0.12: the feed's per-segment totals (Stats, release/FEEDS.md). NoInlining and called inside a try: it names
+        // The feed's per-segment totals (Stats, release/FEEDS.md). NoInlining and called inside a try: it names
         // game members. Rows go with the world (the track graph it was counted in).
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void Record(TrackSegment segment, float tonsCounted, float hours)
